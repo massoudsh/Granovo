@@ -41,7 +41,7 @@
         <span class="phase-tag">نسخه‌ی آزمایشی پایلوت</span>
       </section>
       <nav class="workspace-nav" aria-label="بخش‌های داشبورد">
-        <a href="#readiness-panel">آمادگی راه‌اندازی</a><a href="#metrics">عملکرد تولید</a><a href="#batch-panel">ثبت بچ</a><a href="#history-panel">تاریخچه</a><a href="#recommendation-panel">پیشنهاد تنظیمات</a><a href="#value-panel">ارزش اقتصادی</a><a href="#availability-panel">خرابی و دسترس‌پذیری</a><a href="#passport-panel">گذرنامه کیفیت</a><a href="#machine-panel">دستگاه‌ها</a>
+        <a href="#readiness-panel">آمادگی راه‌اندازی</a><a href="#metrics">عملکرد تولید</a><a href="#batch-panel">ثبت بچ</a><a href="#history-panel">تاریخچه</a><a href="#recommendation-panel">پیشنهاد تنظیمات</a><a href="#operations-panel">مواد، انرژی و کربن</a><a href="#value-panel">ارزش اقتصادی</a><a href="#availability-panel">خرابی و دسترس‌پذیری</a><a href="#passport-panel">گذرنامه کیفیت</a><a href="#machine-panel">دستگاه‌ها</a>
       </nav>
       <section id="metrics" class="panel" aria-labelledby="metrics-title">
         <div class="section-heading"><div><p class="section-eyebrow">معیار موفقیت</p><h2 id="metrics-title">نرخ رد کالا، با وزن واقعی تولید</h2></div><span class="target-tag">هدف پایلوت: کمتر از ۵٪</span></div>
@@ -168,6 +168,45 @@
         </form>
         <div class="table-scroll"><table><caption class="visually-hidden">گذرنامه‌های صادرشده و لینک عمومی</caption><thead><tr><th scope="col">بچ</th><th scope="col">پلیمر / تاریخ</th><th scope="col">هش</th><th scope="col">لینک عمومی</th></tr></thead><tbody id="passport-rows"></tbody></table></div>
         <p id="passport-empty" class="empty-state">هنوز گذرنامه‌ای صادر نشده است؛ ابتدا کیفیت بچ را تأیید کنید.</p>
+      </section>
+
+      <section id="operations-panel" class="panel" aria-labelledby="operations-title">
+        <div class="section-heading"><div><p class="section-eyebrow">پایداری و توازن مواد</p><h2 id="operations-title">مواد، انرژی و کربن</h2></div><a id="export-csv" class="btn btn-ghost btn-sm" href="/api/export?format=csv">خروجی دوره (CSV)</a></div>
+        <ul id="alerts-list" class="alert-list" aria-live="polite"></ul>
+        <p id="alerts-empty" class="empty-state">هیچ هشداری فعال نیست.</p>
+        <div class="work-grid">
+          <div>
+            <h3>ورود مواد</h3>
+            <form id="intake-form" class="filter-grid">
+              <label>تاریخ دریافت<input name="received_on" type="date" required></label>
+              <label>پلیمر<select name="polymer"><option>PP</option><option>PE</option><option>PET</option><option>PS</option><option>PVC</option><option>ABS</option></select></label>
+              <label>وزن (kg)<input name="mass_kg" type="number" min="0.001" max="10000000" step="any" required></label>
+              <label>تأمین‌کننده<input name="supplier" maxlength="120"></label>
+              <button class="btn btn-ghost" type="submit">ثبت ورود</button>
+            </form>
+            <div class="metrics-grid">
+              <article class="metric-card"><h3>بازدهی مواد</h3><strong id="yield-value">—</strong><p id="yield-detail">ورودی ثبت نشده است</p></article>
+              <article class="metric-card"><h3>افت فرآیند</h3><strong id="loss-value">—</strong><p>ورودی منهای خروجی ثبت‌شده</p></article>
+            </div>
+          </div>
+          <div>
+            <h3>انرژی</h3>
+            <form id="energy-form" class="filter-grid">
+              <label>دستگاه<select class="machine-select" name="machine_id" required></select></label>
+              <label>تاریخ<input name="reading_on" type="date" required></label>
+              <label>مصرف (kWh)<input name="kwh" type="number" min="0.001" max="1000000" step="any" required></label>
+              <button class="btn btn-ghost" type="submit">ثبت قرائت</button>
+            </form>
+            <div class="metrics-grid"><article class="metric-card"><h3>شدت انرژی ۳۰ روز</h3><strong id="energy-value">—</strong><p id="energy-detail">قرائتی ثبت نشده است</p></article></div>
+          </div>
+        </div>
+        <h3>کربن</h3>
+        <form id="carbon-form" class="filter-grid">
+          <label>ضریب کاهش انتشار (kg CO₂e به ازای هر kg)<input name="carbon_factor_kg_per_kg" type="number" min="0.0001" max="100" step="any" required></label>
+          <button class="btn btn-ghost" type="submit">ثبت ضریب</button>
+        </form>
+        <div class="metrics-grid"><article class="metric-card"><h3>کاهش تخمینی CO₂e</h3><strong id="carbon-value">—</strong><p id="carbon-detail">ضریب ثبت نشده است</p></article></div>
+        <p class="disclaimer warning">افت فرآیند = ورودی ثبت‌شده منهای خروجی ثبت‌شده و می‌تواند منفی باشد. شدت انرژی از قرائت‌های دستی شما محاسبه می‌شود، نه زیرسنجی هر بچ. کربن = جرم سالم × ضریبی که خودتان وارد می‌کنید؛ Granovo ضریب را تأیید نمی‌کند و این اظهارنامه‌ی ISO 14067 نیست. خروجی دوره یک خلاصه‌ی خوداظهاری است، نه گزارش حسابرسی‌شده.</p>
       </section>
 
       <section id="recommendation-panel" class="panel" aria-labelledby="recommendation-title">

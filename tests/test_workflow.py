@@ -440,3 +440,158 @@ def test_new_endpoints_reject_cross_origin_and_csrf(setup):
     assert client.put("/api/prices", json={"polymer": "PP", "price_per_kg": 1}).status_code == 403
     client.headers["X-CSRF-Token"] = good
     assert client.post("/api/downtime", json=payload).status_code == 201
+
+
+def test_material_intake_and_mass_balance(setup):
+    client, _, _ = setup
+    account(client)
+    machine_id = machine(client)
+    assert client.post("/api/intake", json={"received_on": "2025-01-01", "polymer": "PP", "mass_kg": 1000, "supplier": "Lot A"}).status_code == 201
+    assert client.post("/api/intake", json={"received_on": "2025-01-02", "polymer": "PE", "mass_kg": 500}).status_code == 201
+    assert client.post("/api/intake", json={"received_on": "2025-01-02", "polymer": "PP", "mass_kg": 0}).status_code == 422
+    assert client.post("/api/intake", json={"received_on": (date.today() + timedelta(days=1)).isoformat(), "polymer": "PP", "mass_kg": 10}).status_code == 422
+    assert client.post("/api/intake", json={"received_on": "2025-01-02", "polymer": "XX", "mass_kg": 10}).status_code == 422
+    add(client, batch(machine_id, "b1", total_kg=800, rejected_kg=40))
+    listing = client.get("/api/intake").json()
+    assert listing["total_kg"] == 1500 and len(listing["items"]) == 2
+    assert client.get("/api/intake?polymer=PP").json()["total_kg"] == 1000
+    report = client.get("/api/mass-balance").json()
+    assert report["intake_kg"] == 1500
+    assert report["produced_kg"] == 800 and report["rejected_kg"] == 40 and report["good_kg"] == 760
+    assert report["process_loss_kg"] == 700
+    assert report["yield_pct"] == round(760 / 1500 * 100, 3)
+    assert report["reject_pct"] == 5
+    empty = client.get("/api/mass-balance?start=2024-01-01&end=2024-01-31").json()
+    assert empty["intake_kg"] == 0 and empty["yield_pct"] is None and empty["reject_pct"] is None
+
+
+def test_mass_balance_can_report_negative_loss_when_intake_is_under_recorded(setup):
+    client, _, _ = setup
+    account(client)
+    machine_id = machine(client)
+    add(client, batch(machine_id, "b1", total_kg=900, rejected_kg=10))
+    report = client.get("/api/mass-balance").json()
+    assert report["intake_kg"] == 0
+    assert report["process_loss_kg"] == -900
+    assert report["yield_pct"] is None
+
+
+def test_energy_upsert_and_intensity_report(setup):
+    client, _, _ = setup
+    account(client)
+    machine_id = machine(client)
+    day_one = (date.today() - timedelta(days=2)).isoformat()
+    day_two = (date.today() - timedelta(days=1)).isoformat()
+    first = client.post("/api/energy", json={"machine_id": machine_id, "reading_on": day_one, "kwh": 100})
+    assert first.status_code == 201
+    second = client.post("/api/energy", json={"machine_id": machine_id, "reading_on": day_one, "kwh": 150}).json()
+    assert second["id"] == first.json()["id"]
+    client.post("/api/energy", json={"machine_id": machine_id, "reading_on": day_two, "kwh": 50})
+    assert client.post("/api/energy", json={"machine_id": machine_id, "reading_on": day_two, "kwh": 0}).status_code == 422
+    assert client.post("/api/energy", json={"machine_id": "unknown", "reading_on": day_two, "kwh": 10}).status_code == 404
+    add(client, batch(machine_id, "b1", produced_on=day_one, total_kg=100, rejected_kg=10))
+    report = client.get("/api/energy-report?window_days=365").json()
+    assert report["kwh"] == 200 and report["readings"] == 2
+    assert report["kwh_per_kg"] == 2
+    assert report["kwh_per_good_kg"] == round(200 / 90, 4)
+    assert client.get("/api/energy-report?window_days=0").status_code == 422
+    assert client.get("/api/energy-report?window_days=365&machine_id=unknown").status_code == 404
+
+
+def test_carbon_estimate_requires_configured_factor(setup):
+    client, _, _ = setup
+    account(client)
+    machine_id = machine(client)
+    add(client, batch(machine_id, "b1", total_kg=1000, rejected_kg=100))
+    unset = client.get("/api/carbon-report").json()
+    assert unset["configured"] is False and unset["estimated_avoided_kg_co2e"] is None
+    assert client.put("/api/settings/carbon", json={"carbon_factor_kg_per_kg": 2.5}).status_code == 200
+    assert client.get("/api/settings").json()["carbon_factor_kg_per_kg"] == 2.5
+    configured = client.get("/api/carbon-report").json()
+    assert configured["configured"] is True
+    assert configured["good_kg"] == 900
+    assert configured["estimated_avoided_kg_co2e"] == 2250
+    client.put("/api/settings/carbon", json={"carbon_factor_kg_per_kg": 1})
+    assert client.get("/api/carbon-report").json()["estimated_avoided_kg_co2e"] == 900
+    assert client.put("/api/settings/carbon", json={"carbon_factor_kg_per_kg": 0}).status_code == 422
+
+
+def test_drift_alerts_raise_for_target_and_drift(setup):
+    client, app, _ = setup
+    account(client)
+    machine_id = machine(client)
+    blind = client.get("/api/alerts").json()
+    assert any(item["code"] == "no_recent_batches" for item in blind["alerts"])
+    assert any(item["code"] == "insufficient_verified" for item in blind["alerts"])
+
+    recent = (date.today() - timedelta(days=3)).isoformat()
+    add(client, batch(machine_id, "recent", produced_on=recent, total_kg=100, rejected_kg=20))
+    above = client.get("/api/alerts").json()
+    codes = [item["code"] for item in above["alerts"]]
+    assert "above_target" in codes
+    assert above["alerts"][0]["severity"] == "high"
+
+    with TestClient(app, base_url="https://testserver") as fresh:
+        account(fresh, "drift@example.com")
+        mid = machine(fresh)
+        prior = (date.today() - timedelta(days=20)).isoformat()
+        add(fresh, batch(mid, "prior", produced_on=prior, total_kg=1000, rejected_kg=20))
+        add(fresh, batch(mid, "now", produced_on=recent, total_kg=1000, rejected_kg=40))
+        report = fresh.get("/api/alerts").json()
+        assert any(item["code"] == "reject_drift" for item in report["alerts"])
+        assert not any(item["code"] == "above_target" for item in report["alerts"])
+
+
+def test_alerts_flag_low_availability_and_mass_imbalance(setup):
+    client, _, _ = setup
+    account(client)
+    machine_id = machine(client)
+    add(client, batch(machine_id, "recent", produced_on=(date.today() - timedelta(days=2)).isoformat(), total_kg=100, rejected_kg=1))
+    client.post("/api/downtime", json={"machine_id": machine_id, "started_on": date.today().isoformat(), "minutes": 5000})
+    client.post("/api/intake", json={"received_on": date.today().isoformat(), "polymer": "PP", "mass_kg": 1000})
+    codes = [item["code"] for item in client.get("/api/alerts").json()["alerts"]]
+    assert "low_availability" in codes
+    assert "mass_imbalance" in codes
+
+
+def test_period_export_json_and_safe_csv(setup):
+    client, app, _ = setup
+    response = client.post("/api/register", json={"factory_name": "=SUM(A1)", "email": "export@example.com", "password": "test-only-password-123"})
+    client.headers["X-CSRF-Token"] = response.json()["csrf"]
+    machine_id = machine(client)
+    add(client, batch(machine_id, "b1", total_kg=100, rejected_kg=10))
+    client.patch(f'/api/batches/{client.get("/api/batches").json()["items"][0]["id"]}/quality', json={"quality_verified": True})
+
+    summary = client.get("/api/export").json()["summary"]
+    assert summary["batches"] == 1 and summary["verified_batches"] == 1
+    assert summary["produced_kg"] == 100 and summary["rejected_kg"] == 10
+    assert summary["good_kg"] == 90 and summary["reject_pct"] == 10
+    assert summary["factory"] == "=SUM(A1)"
+
+    csv_response = client.get("/api/export?format=csv")
+    assert csv_response.status_code == 200
+    assert csv_response.headers["content-type"].startswith("text/csv")
+    assert "attachment" in csv_response.headers["content-disposition"]
+    body = csv_response.text
+    assert body.startswith("metric,value\n")
+    assert "'=SUM(A1)" in body
+    assert "reject_pct,10" in body
+    assert client.get("/api/export?format=xml").status_code == 422
+
+
+def test_new_operations_are_factory_scoped(setup):
+    client, app, _ = setup
+    account(client)
+    machine_id = machine(client)
+    add(client, batch(machine_id, "b1"))
+    client.post("/api/intake", json={"received_on": "2025-01-01", "polymer": "PP", "mass_kg": 100})
+    client.put("/api/settings/carbon", json={"carbon_factor_kg_per_kg": 2})
+    with TestClient(app, base_url="https://testserver") as other:
+        account(other, "other@example.com")
+        assert other.get("/api/intake").json()["items"] == []
+        assert other.get("/api/mass-balance").json()["intake_kg"] == 0
+        assert other.get("/api/energy-report").json()["kwh"] == 0
+        assert other.get("/api/settings").json()["carbon_factor_kg_per_kg"] is None
+        assert other.get("/api/carbon-report").json()["configured"] is False
+        assert other.get("/api/export").json()["summary"]["batches"] == 0
+        assert other.post("/api/energy", json={"machine_id": machine_id, "reading_on": "2025-01-01", "kwh": 5}).status_code == 404

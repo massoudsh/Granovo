@@ -12,7 +12,7 @@ class Element {
     this.events = {};
     this.hidden = false;
     this.value = "";
-    this.elements = Object.fromEntries(["password", "factory_name", "produced_on", "code", "started_on", "batch_id", "price_per_kg"].map((key) => [key, {}]));
+    this.elements = Object.fromEntries(["password", "factory_name", "produced_on", "code", "started_on", "batch_id", "price_per_kg", "received_on", "reading_on", "mass_kg", "kwh", "carbon_factor_kg_per_kg", "minutes", "note", "supplier", "machine_id", "polymer"].map((key) => [key, {}]));
     this.classList = { toggle() {}, add() {}, contains() { return false; } };
   }
   addEventListener(name, callback) { this.events[name] = callback; }
@@ -224,4 +224,37 @@ test("recommendation card shows confidence and expected ranges", async () => {
   const text = nodes.get("recommendation-list").children[0].children.map((node) => node.textContent).join(" ");
   assert.match(text, /اطمینان بالا/);
   assert.match(text, /۱۹۸|198/);
+});
+
+test("alerts render severity labels and empty state", async () => {
+  const { nodes, run } = await dashboard();
+  run(`renderAlerts({alerts:[{severity:"high",code:"above_target",metric:12.5,message:"Reject rate is high"},{severity:"low",code:"insufficient_verified",metric:2,message:"Not enough data"}]})`);
+  const items = nodes.get("alerts-list").children;
+  assert.equal(items.length, 2);
+  assert.match(items[0].textContent, /بحرانی/);
+  assert.match(items[0].textContent, /Reject rate is high/);
+  assert.equal(nodes.get("alerts-empty").hidden, true);
+  run(`renderAlerts({alerts:[]})`);
+  assert.equal(nodes.get("alerts-empty").hidden, false);
+  assert.equal(nodes.get("alerts-list").children.length, 0);
+});
+
+test("operations panel shows yield, loss, energy intensity and carbon estimate", async () => {
+  const { nodes, run } = await dashboard();
+  run(`renderOperations(
+    {intake_kg:1500,produced_kg:800,good_kg:760,rejected_kg:40,process_loss_kg:700,yield_pct:50.667,reject_pct:5},
+    {kwh:200,readings:2,kwh_per_kg:0.25,kwh_per_good_kg:0.28},
+    {configured:true,carbon_factor_kg_per_kg:2.5,good_kg:760,estimated_avoided_kg_co2e:1900})`);
+  assert.match(nodes.get("yield-value").textContent, /٪/);
+  assert.match(nodes.get("yield-detail").textContent, /ورودی .* kg/);
+  assert.match(nodes.get("loss-value").textContent, /kg/);
+  assert.match(nodes.get("energy-value").textContent, /kWh\/kg/);
+  assert.match(nodes.get("carbon-value").textContent, /CO₂e/);
+  run(`renderOperations(
+    {intake_kg:0,produced_kg:0,good_kg:0,rejected_kg:0,process_loss_kg:0,yield_pct:null,reject_pct:null},
+    {kwh:0,readings:0,kwh_per_kg:null,kwh_per_good_kg:null},
+    {configured:false,carbon_factor_kg_per_kg:null,good_kg:0,estimated_avoided_kg_co2e:null})`);
+  assert.equal(nodes.get("yield-value").textContent, "—");
+  assert.equal(nodes.get("energy-value").textContent, "—");
+  assert.equal(nodes.get("carbon-value").textContent, "—");
 });

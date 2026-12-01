@@ -3,7 +3,7 @@
 const $ = (id) => document.getElementById(id);
 const state = { csrf: "", mode: "login", machines: [] };
 const format = new Intl.NumberFormat("fa-IR", { maximumFractionDigits: 3 });
-const numericFields = new Set(["temperature_min", "temperature_max", "rpm_max", "pressure_max", "purity_pct", "moisture_pct", "temperature_c", "screw_rpm", "pressure_bar", "total_kg", "rejected_kg", "minutes", "price_per_kg"]);
+const numericFields = new Set(["temperature_min", "temperature_max", "rpm_max", "pressure_max", "purity_pct", "moisture_pct", "temperature_c", "screw_rpm", "pressure_bar", "total_kg", "rejected_kg", "minutes", "price_per_kg", "mass_kg", "kwh", "carbon_factor_kg_per_kg"]);
 const batchColumns = ["machine_id", "polymer", "purity_pct", "moisture_pct", "code", "produced_on", "phase", "temperature_c", "screw_rpm", "pressure_bar", "total_kg", "rejected_kg"];
 const errors = {
   401: "ایمیل یا رمز عبور نادرست است، یا نشست شما پایان یافته. دوباره وارد شوید.",
@@ -33,6 +33,7 @@ function signedOut() {
   $("value-rows").replaceChildren();
   $("passport-rows").replaceChildren();
   $("readiness-list").replaceChildren();
+  $("alerts-list").replaceChildren();
   $("passport-batch").replaceChildren();
   for (const id of ["batch-form", "machine-form", "recommendation-form", "csv-form", "filters"]) $(id).reset();
   $("batch-form").elements.produced_on.value = localDate;
@@ -244,6 +245,34 @@ function renderPassportChoices(batches) {
   }));
 }
 
+const alertLabels = { high: "بحرانی", medium: "هشدار", low: "اطلاع" };
+
+function renderAlerts(report) {
+  const alerts = report.alerts;
+  $("alerts-empty").hidden = alerts.length > 0;
+  $("alerts-list").replaceChildren(...alerts.map((alert) => {
+    const li = element("li", `${alertLabels[alert.severity] || alert.severity}: ${alert.message}`);
+    li.classList.add(`alert-${alert.severity}`);
+    return li;
+  }));
+}
+
+function renderOperations(balance, energy, carbon) {
+  $("yield-value").textContent = balance.yield_pct === null ? "—" : `٪${format.format(balance.yield_pct)}`;
+  $("yield-detail").textContent = balance.intake_kg
+    ? `ورودی ${format.format(balance.intake_kg)} kg · سالم ${format.format(balance.good_kg)} kg`
+    : "ورودی ثبت نشده است";
+  $("loss-value").textContent = `${format.format(balance.process_loss_kg)} kg`;
+  $("energy-value").textContent = energy.kwh_per_kg === null ? "—" : `${format.format(energy.kwh_per_kg)} kWh/kg`;
+  $("energy-detail").textContent = energy.readings
+    ? `${format.format(energy.kwh)} kWh در ${format.format(energy.readings)} قرائت`
+    : "قرائتی ثبت نشده است";
+  $("carbon-value").textContent = carbon.configured ? `${money.format(carbon.estimated_avoided_kg_co2e)} kg CO₂e` : "—";
+  $("carbon-detail").textContent = carbon.configured
+    ? `ضریب ${money.format(carbon.carbon_factor_kg_per_kg)} · جرم سالم ${format.format(carbon.good_kg)} kg`
+    : "ضریب ثبت نشده است";
+}
+
 async function refreshMetrics() {
   const query = filters();
   const [kpis, batches] = await Promise.all([api(`kpis?${query}`), api(`batches?${query}`)]);
@@ -253,12 +282,15 @@ async function refreshMetrics() {
 }
 
 async function refreshSecondary() {
-  const [readiness, value, availability, passports] = await Promise.all([
-    api("readiness"), api("value-report"), api("availability?window_days=30"), api("passports")]);
+  const [readiness, value, availability, passports, alerts, balance, energy, carbon] = await Promise.all([
+    api("readiness"), api("value-report"), api("availability?window_days=30"), api("passports"),
+    api("alerts"), api("mass-balance"), api("energy-report?window_days=30"), api("carbon-report")]);
   renderReadiness(readiness);
   renderValue(value);
   renderAvailability(availability);
   renderPassports(passports);
+  renderAlerts(alerts);
+  renderOperations(balance, energy, carbon);
 }
 
 async function enterWorkspace() {
@@ -367,6 +399,26 @@ $("logout").addEventListener("click", async () => {
   try { await api("logout", { method: "POST" }); signedOut(); status("از حساب خارج شدید."); }
   catch (error) { status(error.message, true); }
 });
+handle("intake-form", async (form) => {
+  await api("intake", { method: "POST", data: values(form) });
+  form.reset();
+  form.elements.received_on.value = localDate;
+  await refreshSecondary();
+  status("ورود مواد ثبت شد و در توازن جرم لحاظ می‌شود.");
+});
+handle("energy-form", async (form) => {
+  await api("energy", { method: "POST", data: values(form) });
+  form.reset();
+  form.elements.reading_on.value = localDate;
+  await refreshSecondary();
+  status("قرائت انرژی ذخیره شد.");
+});
+handle("carbon-form", async (form) => {
+  await api("settings/carbon", { method: "PUT", data: values(form) });
+  await refreshSecondary();
+  status("ضریب کربن ذخیره شد؛ اعداد تخمینی هستند.");
+});
+
 handle("downtime-form", async (form) => {
   await api("downtime", { method: "POST", data: values(form) });
   form.reset();
@@ -401,6 +453,10 @@ const localDate = `${today.getFullYear()}-${String(today.getMonth() + 1).padStar
 $("batch-form").elements.produced_on.value = localDate;
 $("batch-form").elements.produced_on.max = localDate;
 $("downtime-form").elements.started_on.value = localDate;
+$("intake-form").elements.received_on.value = localDate;
+$("intake-form").elements.received_on.max = localDate;
+$("energy-form").elements.reading_on.value = localDate;
+$("energy-form").elements.reading_on.max = localDate;
 $("downtime-form").elements.started_on.max = localDate;
 enterWorkspace().catch((error) => {
   signedOut();

@@ -101,3 +101,89 @@ confidence level and the min–max range of the nearest historical neighbours.
 - 13 browser-free dashboard tests
 - New coverage: downtime validation and isolation, currency separation, passport tamper
   detection, readiness progression, cross-origin and CSRF rejection on the new routes
+
+---
+
+# Round 2 — operations and sustainability
+
+> Reviewed 2026-12-01. A second pass over different products, focused on what round one did not
+> cover: material balance, energy, emissions, drift alerting, and exportable reporting.
+
+## Rivals reviewed
+
+### International
+
+| Product | What it is | Strength worth copying |
+|---|---|---|
+| **Greyparrot** ([source](https://www.greyparrot.ai)) | AI waste analytics over conveyor belts | Live OEE framing, **alerts when a score moves**, and attribution of a change to a specific line or shift |
+| **Recycleye** ([source](https://www.cbinsights.com/company/recycleye)) | AI sorting robots plus analytics | Yield and purity as the headline commercial numbers |
+| **Infor Plastics ERP** ([source](https://www.infor.com/en-au/industries/industrial-manufacturing/plastics-manufacturing)) | ERP for plastics manufacturers | Expected vs actual yield, scrap/purge/regrind captured in production reporting |
+| **IBM Envizi / ISO 14001 tooling** ([comparison](https://gitnux.org/best/plastic-recycling-software), [ISO 14001 waste](https://wastemission.com/blog/iso-14001-waste-compliance)) | Sustainability and compliance suites | Built-in carbon saving report, energy tracking, audit-ready records |
+| **TYC ISO 14067 carbon footprint** ([source](https://www.tyc-tw.com/en/faq_iso14067)) | Material-level carbon accounting | Quantifying emissions at the material level rather than only recycled-content percentages |
+
+### Iranian
+
+| Product | What it is | Strength worth copying |
+|---|---|---|
+| **فراشتاب کیان آریا** ([source](https://www.irib-news.ir/fa/news/3213283/)) | Smart waste management for large industrial, commercial and medical sites; proposes corrections and exports Office files | Corrective suggestions plus **exportable reporting** |
+| **تپش** ([source](https://nabzefanavari.ir/fa/news/15931/)) | Urban waste management platform | Operational dashboards for managers |
+| **زیما (Zima)** ([source](https://nabzefanavari.ir/fa/news/15931/)) | Online household and industrial waste collection | Industrial-waste collection coordination |
+| **Mashhad municipality platform** ([source](https://newgas.ir/blog/waste-management)) | Smart monitoring of waste status | Municipal-level monitoring and cost reduction |
+| **بازماند (Bazmand)** ([source](https://myket.ir/app/com.cyropolis.bazmand.citizen)) | Six integrated waste apps | Multi-role product family rather than one screen |
+
+## The five features adopted in round two
+
+### 1. Material intake and mass balance — from Infor and Greyparrot
+
+Infor reports expected vs actual yield; Greyparrot sells visibility into where material goes.
+Granovo now logs supplier intake lots and compares them with recorded output.
+
+- `POST /api/intake`, `GET /api/intake`, `GET /api/mass-balance`
+- Reports intake, produced, good, rejected, process loss, yield %, and reject %.
+- Process loss is `intake − output` and **can be negative** when intake is under-recorded;
+  the API says so instead of hiding it.
+
+### 2. Energy intensity — from IBM Envizi and the ISO 14001 tooling
+
+Energy is the missing half of the sustainability story. Granovo now stores one meter reading per
+machine per day and reports kWh per kg.
+
+- `POST /api/energy` (upsert per machine/day), `GET /api/energy-report?window_days=`
+- Reports kWh, reading count, kWh/kg produced and kWh/kg good output.
+- Not submetered per batch and does not separate idle draw; stated in the response.
+
+### 3. Carbon estimate — from TYC ISO 14067 and Envizi carbon reporting
+
+- `PUT /api/settings/carbon`, `GET /api/settings`, `GET /api/carbon-report`
+- Avoided CO₂e = good mass × a factor **the factory enters**. Granovo does not supply or verify
+  the factor, and the response says this is not an ISO 14067 declaration.
+
+### 4. Drift alerts — from Greyparrot "when the score moves"
+
+Greyparrot's differentiator is telling you that something changed. Granovo now computes alerts
+instead of waiting for someone to read a chart.
+
+- `GET /api/alerts` returns severity-ranked findings:
+  - `above_target` (high) — 14-day reject rate at or above 5%
+  - `reject_drift` (medium) — 14-day reject rate more than 25% above the prior two weeks
+  - `low_availability` (medium) — 30-day calendar availability below 90%
+  - `mass_imbalance` (medium) — intake exceeds output by more than 10% over 30 days
+  - `no_recent_batches` (low) — drift detection is blind
+  - `insufficient_verified` (low) — fewer than eight verified batches
+
+### 5. Period compliance export — from Recyda, Envizi, and فراشتاب
+
+Every compliance tool ends in a file someone can attach to a report.
+
+- `GET /api/export?format=json|csv&start=&end=`
+- Summary: factory, period, batch counts, produced/rejected/good kg, reject %.
+- CSV cells that begin with `=`, `+`, `-`, `@`, tab or CR are prefixed with `'` to prevent
+  spreadsheet formula injection — covered by a test that registers a factory named `=SUM(A1)`.
+- Labeled a self-reported summary, not an audited statement.
+
+## Still deliberately not adopted
+
+- **Live OEE** — Granovo lacks planned production hours and per-batch energy submetering, so it
+  reports availability and energy intensity separately instead of claiming OEE.
+- **Conveyor camera analytics (Greyparrot, Recycleye)** — needs installed hardware.
+- **Certified carbon accounting (ISO 14067)** — requires verified factors and an accredited process.

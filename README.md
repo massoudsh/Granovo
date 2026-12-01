@@ -128,7 +128,16 @@ EverestLabs) and Iranian (Bazmand, GAIN, Pakdoon) products — see
 4. **Onboarding readiness scorecard** — seven checks showing what a pilot still needs.
 5. **Recommendation confidence** — every estimate carries a confidence level and neighbour range.
 
-Each is deliberately scoped: no PLC control, no lab certificate, no payment settlement.
+A second round added five operations and sustainability capabilities:
+
+6. **Material intake and mass balance** — supplier lots versus recorded output, with explicit negative-loss handling.
+7. **Energy intensity** — one meter reading per machine per day, reported as kWh per kg.
+8. **Carbon estimate** — good mass × a factor you supply; never presented as an ISO 14067 declaration.
+9. **Drift alerts** — severity-ranked findings for target breach, reject drift, low availability, and mass imbalance.
+10. **Period export** — JSON or CSV summary with spreadsheet-formula injection neutralised.
+
+Each is deliberately scoped: no PLC control, no lab certificate, no payment settlement, and no OEE
+claim without planned production hours and per-batch submetering.
 
 ## Architecture
 

@@ -27,6 +27,26 @@ Iran Recycling System.
    `expected_range` (min/max تنظیمات سه همسایه‌ی نزدیک) برمی‌گرداند؛ gate داده و تأیید اپراتور
    بدون تغییر باقی است و هیچ کنترل ماشینی اضافه نشده.
 
+## دور دوم — عملیات و پایداری
+
+منشأ: Greyparrot (هشدار drift)، Recycleye (بازدهی)، Infor Plastics ERP (توازن مواد)،
+IBM Envizi/ISO 14001 (انرژی و کربن)، TYC ISO 14067؛ و در ایران فراشتاب کیان آریا (خروجی گزارش)،
+تپش، زیما، پلتفرم شهرداری مشهد، بازماند.
+
+6. **توازن جرم** — `material_intake` + `/api/mass-balance`: ورودی، تولید، سالم، مردود، افت فرآیند،
+   بازدهی. افت = ورودی − خروجی و **می‌تواند منفی باشد** (ثبت ناقص ورودی).
+7. **شدت انرژی** — `energy_readings` یکتا per (factory, machine, day) + `/api/energy-report`:
+   kWh/kg تولید و kWh/kg سالم. زیرسنجی هر بچ نیست و مصرف بی‌کاری را جدا نمی‌کند.
+8. **تخمین کربن** — `factory_settings.carbon_factor_kg_per_kg` + `/api/carbon-report`:
+   جرم سالم × ضریب کاربر. Granovo ضریب را تأیید نمی‌کند؛ اظهارنامه‌ی ISO 14067 نیست.
+9. **هشدارهای drift** — `/api/alerts`: `above_target` (high)، `reject_drift` (medium، +۲۵٪ نسبت به
+   دو هفته‌ی قبل)، `low_availability` (medium، زیر ۹۰٪)، `mass_imbalance` (medium، بیش از ۱۰٪)،
+   `no_recent_batches` و `insufficient_verified` (low). مرتب‌شده بر اساس شدت.
+10. **خروجی دوره** — `/api/export?format=json|csv`: خلاصه‌ی خوداظهاری؛ سلول‌هایی که با
+    `= + - @ tab CR` شروع شوند با `'` خنثی می‌شوند (جلوگیری از فرمول اکسل).
+
+**OEE عمداً ارائه نمی‌شود:** ساعت تولید برنامه‌ریزی‌شده و زیرسنجی انرژی هر بچ وجود ندارد.
+
 ## قراردادها و edge cases
 
 - مسیرهای `PUT /api/prices` و `POST /api/downtime` مانند بقیه‌ی نوشتن‌ها CSRF و same-origin لازم دارند؛ تست‌ها این را پوشش می‌دهند.

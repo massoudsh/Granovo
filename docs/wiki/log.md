@@ -13,3 +13,5 @@
 ## [2026-11-14] update | بسته‌بندی Docker (Dockerfile چندمرحله‌ای غیرroot، compose با PostgreSQL، entrypoint با retry، .dockerignore)، جداسازی requirements runtime/dev، متغیرهای محیطی سرور و تست packaging اضافه شد؛ build ایمیج در این محیط اجرا نشد.
 
 ## [2026-11-24] update | تحلیل ۵ رقیب بین‌المللی و ۵ رقیب ایرانی در outputs/granovo-competitor-analysis.md؛ پنج قابلیت افزوده شد: توقف/دسترس‌پذیری، کتاب قیمت و هزینه‌ی ضایعات، گذرنامه‌ی کیفیت با هش، امتیاز آمادگی، و اطمینان/بازه‌ی پیشنهاد. ۳۴ تست backend، ۵۶ تست SQLite+PostgreSQL و ۱۳ تست dashboard پاس شد.
+
+## [2026-12-01] update | دور دوم تحلیل رقبا (Greyparrot، Recycleye، Infor، Envizi، TYC؛ فراشتاب، تپش، زیما، مشهد، بازماند): توازن جرم، شدت انرژی، تخمین کربن، هشدارهای drift و خروجی دوره‌ی JSON/CSV اضافه شد. ۴۲ تست backend، ۷۲ تست SQLite+PostgreSQL و ۱۵ تست dashboard پاس شد.

@@ -128,6 +128,36 @@ passports = Table("passports", metadata,
     Column("issued_at", Float, nullable=False),
 )
 
+material_intake = Table("material_intake", metadata,
+    Column("id", String(36), primary_key=True),
+    Column("factory_id", ForeignKey("factories.id"), nullable=False, index=True),
+    Column("received_on", String(10), nullable=False, index=True),
+    Column("supplier", String(120), nullable=False, default=""),
+    Column("polymer", String(10), nullable=False),
+    Column("mass_kg", Float, nullable=False),
+    Column("created_by", ForeignKey("users.id"), nullable=False),
+    Column("created_at", Float, nullable=False),
+    CheckConstraint("mass_kg > 0 AND mass_kg <= 10000000"),
+)
+energy_readings = Table("energy_readings", metadata,
+    Column("id", String(36), primary_key=True),
+    Column("factory_id", ForeignKey("factories.id"), nullable=False, index=True),
+    Column("machine_id", ForeignKey("machines.id"), nullable=False, index=True),
+    Column("reading_on", String(10), nullable=False, index=True),
+    Column("kwh", Float, nullable=False),
+    Column("created_by", ForeignKey("users.id"), nullable=False),
+    Column("created_at", Float, nullable=False),
+    UniqueConstraint("factory_id", "machine_id", "reading_on"),
+    CheckConstraint("kwh > 0 AND kwh <= 1000000"),
+)
+factory_settings = Table("factory_settings", metadata,
+    Column("factory_id", ForeignKey("factories.id"), primary_key=True),
+    Column("carbon_factor_kg_per_kg", Float),
+    Column("updated_by", ForeignKey("users.id"), nullable=False),
+    Column("updated_at", Float, nullable=False),
+    CheckConstraint("carbon_factor_kg_per_kg IS NULL OR (carbon_factor_kg_per_kg > 0 AND carbon_factor_kg_per_kg <= 100)"),
+)
+
 
 def make_engine(url=None):
     data_dir = Path(os.environ.get("GRANOVO_DATA_DIR", Path(__file__).resolve().parents[1]))

@@ -11,7 +11,7 @@ from pathlib import Path
 from threading import Lock
 from uuid import uuid4
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -539,6 +539,211 @@ def create_app(engine=None, secure_cookies=True):
         if not result.rowcount:
             raise HTTPException(409, "Recommendation is unavailable or already approved")
         return {"status": "approved", "machine_control": False}
+
+    # --- Material intake and mass balance ---
+    @app.post("/api/intake", status_code=201)
+    def add_intake(data: schemas.Intake, user=Depends(authenticated), conn=Depends(connection)):
+        values = dict(id=str(uuid4()), factory_id=user["factory_id"], created_by=user["id"],
+                      created_at=time.time(), **data.model_dump(mode="json"))
+        conn.execute(insert(db.material_intake).values(**values))
+        return values
+
+    def intake_conditions(user, start, end, polymer=None):
+        if start and end and start > end:
+            raise HTTPException(422, "Start date must not follow end date")
+        conditions = [db.material_intake.c.factory_id == user["factory_id"]]
+        if start:
+            conditions.append(db.material_intake.c.received_on >= start.isoformat())
+        if end:
+            conditions.append(db.material_intake.c.received_on <= end.isoformat())
+        if polymer:
+            conditions.append(db.material_intake.c.polymer == polymer)
+        return conditions
+
+    @app.get("/api/intake")
+    def list_intake(start: date | None = None, end: date | None = None, polymer: str | None = None,
+                    user=Depends(authenticated), conn=Depends(connection)):
+        conditions = intake_conditions(user, start, end, polymer)
+        rows = conn.execute(select(db.material_intake).where(*conditions)
+                            .order_by(db.material_intake.c.received_on.desc(), db.material_intake.c.created_at.desc()).limit(200)).mappings()
+        total = conn.execute(select(func.sum(db.material_intake.c.mass_kg)).where(*conditions)).scalar_one() or 0
+        return {"items": [dict(row) for row in rows], "total_kg": round(total, 3)}
+
+    @app.get("/api/mass-balance")
+    def mass_balance(start: date | None = None, end: date | None = None,
+                     user=Depends(authenticated), conn=Depends(connection)):
+        intake = conn.execute(select(func.sum(db.material_intake.c.mass_kg))
+                              .where(*intake_conditions(user, start, end))).scalar_one() or 0
+        batches = batch_filter(user, None, start, end)
+        produced, rejected = conn.execute(select(func.sum(db.batches.c.total_kg), func.sum(db.batches.c.rejected_kg))
+                                          .where(*batches)).one()
+        produced, rejected = produced or 0, rejected or 0
+        good = produced - rejected
+        loss = intake - produced
+        return {"intake_kg": round(intake, 3), "produced_kg": round(produced, 3), "good_kg": round(good, 3),
+                "rejected_kg": round(rejected, 3), "process_loss_kg": round(loss, 3),
+                "yield_pct": round(good / intake * 100, 3) if intake else None,
+                "reject_pct": round(rejected / produced * 100, 3) if produced else None,
+                "notice": "Process loss is recorded intake minus recorded output. It can be negative when intake is under-recorded, and it includes moisture and handling loss that are not measured separately."}
+
+    # --- Energy intensity ---
+    @app.post("/api/energy", status_code=201)
+    def set_energy(data: schemas.EnergyReading, user=Depends(authenticated), conn=Depends(connection)):
+        machine_for(conn, user, data.machine_id)
+        existing = conn.execute(select(db.energy_readings.c.id).where(
+            db.energy_readings.c.factory_id == user["factory_id"], db.energy_readings.c.machine_id == data.machine_id,
+            db.energy_readings.c.reading_on == data.reading_on.isoformat())).scalar_one_or_none()
+        values = dict(factory_id=user["factory_id"], machine_id=data.machine_id, reading_on=data.reading_on.isoformat(),
+                      kwh=data.kwh, created_by=user["id"], created_at=time.time())
+        if existing:
+            conn.execute(update(db.energy_readings).where(db.energy_readings.c.id == existing).values(**values))
+            values["id"] = existing
+        else:
+            values["id"] = str(uuid4())
+            conn.execute(insert(db.energy_readings).values(**values))
+        return values
+
+    @app.get("/api/energy-report")
+    def energy_report(window_days: int = 30, machine_id: str | None = None,
+                      user=Depends(authenticated), conn=Depends(connection)):
+        if not 1 <= window_days <= 365:
+            raise HTTPException(422, "window_days must be between 1 and 365")
+        if machine_id:
+            machine_for(conn, user, machine_id)
+        since = (date.today() - timedelta(days=window_days - 1)).isoformat()
+        energy_conditions = [db.energy_readings.c.factory_id == user["factory_id"], db.energy_readings.c.reading_on >= since]
+        batch_conditions = [db.batches.c.factory_id == user["factory_id"], db.batches.c.produced_on >= since]
+        if machine_id:
+            energy_conditions.append(db.energy_readings.c.machine_id == machine_id)
+            batch_conditions.append(db.batches.c.machine_id == machine_id)
+        kwh = conn.execute(select(func.sum(db.energy_readings.c.kwh)).where(*energy_conditions)).scalar_one() or 0
+        readings = conn.execute(select(func.count()).select_from(db.energy_readings).where(*energy_conditions)).scalar_one()
+        produced, rejected = conn.execute(select(func.sum(db.batches.c.total_kg), func.sum(db.batches.c.rejected_kg))
+                                          .where(*batch_conditions)).one()
+        produced, rejected = produced or 0, rejected or 0
+        return {"window_days": window_days, "since": since, "kwh": round(kwh, 3), "readings": readings,
+                "produced_kg": round(produced, 3), "rejected_kg": round(rejected, 3),
+                "kwh_per_kg": round(kwh / produced, 4) if produced and kwh else None,
+                "kwh_per_good_kg": round(kwh / (produced - rejected), 4) if produced > rejected and kwh else None,
+                "notice": "Energy intensity uses meter readings you enter and recorded output. It is not submetered per batch and does not separate idle draw."}
+
+    # --- Carbon estimate ---
+    @app.get("/api/settings")
+    def get_settings(user=Depends(authenticated), conn=Depends(connection)):
+        row = conn.execute(select(db.factory_settings).where(db.factory_settings.c.factory_id == user["factory_id"])).mappings().first()
+        return {"carbon_factor_kg_per_kg": row["carbon_factor_kg_per_kg"] if row else None}
+
+    @app.put("/api/settings/carbon")
+    def set_carbon(data: schemas.CarbonSettings, user=Depends(authenticated), conn=Depends(connection)):
+        values = dict(factory_id=user["factory_id"], carbon_factor_kg_per_kg=data.carbon_factor_kg_per_kg,
+                      updated_by=user["id"], updated_at=time.time())
+        existing = conn.execute(select(db.factory_settings.c.factory_id).where(db.factory_settings.c.factory_id == user["factory_id"])).scalar_one_or_none()
+        if existing:
+            conn.execute(update(db.factory_settings).where(db.factory_settings.c.factory_id == user["factory_id"]).values(**values))
+        else:
+            conn.execute(insert(db.factory_settings).values(**values))
+        return values
+
+    @app.get("/api/carbon-report")
+    def carbon_report(start: date | None = None, end: date | None = None,
+                      user=Depends(authenticated), conn=Depends(connection)):
+        row = conn.execute(select(db.factory_settings.c.carbon_factor_kg_per_kg)
+                           .where(db.factory_settings.c.factory_id == user["factory_id"])).scalar_one_or_none()
+        produced, rejected = conn.execute(select(func.sum(db.batches.c.total_kg), func.sum(db.batches.c.rejected_kg))
+                                          .where(*batch_filter(user, None, start, end))).one()
+        good = (produced or 0) - (rejected or 0)
+        return {"configured": row is not None, "carbon_factor_kg_per_kg": row,
+                "good_kg": round(good, 3),
+                "estimated_avoided_kg_co2e": round(good * row, 3) if row is not None else None,
+                "notice": "Avoided emissions = good output mass x the factor you enter. The factor is not supplied or verified by Granovo, and this is not an ISO 14067 declaration."}
+
+    # --- Drift alerts ---
+    @app.get("/api/alerts")
+    def alerts(user=Depends(authenticated), conn=Depends(connection)):
+        today = date.today()
+        recent_since = (today - timedelta(days=13)).isoformat()
+        prior_since = (today - timedelta(days=27)).isoformat()
+        prior_until = (today - timedelta(days=14)).isoformat()
+
+        def window_totals(since, until=None):
+            conditions = [db.batches.c.factory_id == user["factory_id"], db.batches.c.produced_on >= since]
+            if until:
+                conditions.append(db.batches.c.produced_on <= until)
+            row = conn.execute(select(func.count(), func.sum(db.batches.c.total_kg), func.sum(db.batches.c.rejected_kg))
+                               .where(*conditions)).one()
+            count, total, rejected = row[0] or 0, row[1] or 0, row[2] or 0
+            return count, total, (rejected / total * 100 if total else None)
+
+        recent_count, recent_total, recent_rate = window_totals(recent_since)
+        _, prior_total, prior_rate = window_totals(prior_since, prior_until)
+        found = []
+        if recent_count == 0:
+            found.append({"severity": "low", "code": "no_recent_batches", "metric": None,
+                          "message": "No production batches in the last 14 days; drift detection is blind."})
+        elif recent_rate is not None and recent_rate >= 5:
+            found.append({"severity": "high", "code": "above_target", "metric": round(recent_rate, 3),
+                          "message": "Reject rate in the last 14 days is at or above the 5% pilot target."})
+        elif prior_rate is not None and recent_rate is not None and recent_rate > prior_rate * 1.25:
+            found.append({"severity": "medium", "code": "reject_drift", "metric": round(recent_rate, 3),
+                          "message": "Reject rate rose more than 25% versus the prior two weeks."})
+        since_30 = (today - timedelta(days=29)).isoformat()
+        lost = conn.execute(select(func.sum(db.downtime_events.c.minutes)).where(
+            db.downtime_events.c.factory_id == user["factory_id"], db.downtime_events.c.started_on >= since_30)).scalar_one() or 0
+        machines = conn.execute(select(func.count()).select_from(db.machines).where(db.machines.c.factory_id == user["factory_id"])).scalar_one()
+        if machines:
+            availability = (machines * 30 * 24 * 60 - min(lost, machines * 30 * 24 * 60)) / (machines * 30 * 24 * 60) * 100
+            if availability < 90:
+                found.append({"severity": "medium", "code": "low_availability", "metric": round(availability, 3),
+                              "message": "Calendar availability over 30 days is below 90%."})
+        intake = conn.execute(select(func.sum(db.material_intake.c.mass_kg)).where(
+            db.material_intake.c.factory_id == user["factory_id"], db.material_intake.c.received_on >= since_30)).scalar_one() or 0
+        produced_30 = conn.execute(select(func.sum(db.batches.c.total_kg)).where(
+            db.batches.c.factory_id == user["factory_id"], db.batches.c.produced_on >= since_30)).scalar_one() or 0
+        if intake and produced_30 and (intake - produced_30) / intake > 0.1:
+            found.append({"severity": "medium", "code": "mass_imbalance", "metric": round((intake - produced_30) / intake * 100, 3),
+                          "message": "Recorded intake exceeds recorded output by more than 10% over 30 days."})
+        verified = conn.execute(select(func.count()).select_from(db.batches).where(
+            db.batches.c.factory_id == user["factory_id"], db.batches.c.quality_verified.is_(True))).scalar_one()
+        if verified < 8:
+            found.append({"severity": "low", "code": "insufficient_verified", "metric": verified,
+                          "message": "Fewer than eight quality-verified batches; recommendations stay gated."})
+        order = {"high": 0, "medium": 1, "low": 2}
+        return {"alerts": sorted(found, key=lambda item: order[item["severity"]]),
+                "recent": {"count": recent_count, "produced_kg": round(recent_total, 3), "reject_pct": round(recent_rate, 3) if recent_rate is not None else None},
+                "prior": {"produced_kg": round(prior_total, 3), "reject_pct": round(prior_rate, 3) if prior_rate is not None else None}}
+
+    # --- Period compliance export ---
+    def csv_cell(value):
+        text = "" if value is None else str(value)
+        if text[:1] in ("=", "+", "-", "@", "\t", "\r"):
+            text = "'" + text
+        return text
+
+    @app.get("/api/export")
+    def export(start: date | None = None, end: date | None = None, format: str = "json",
+               user=Depends(authenticated), conn=Depends(connection)):
+        if format not in {"json", "csv"}:
+            raise HTTPException(422, "format must be json or csv")
+        conditions = batch_filter(user, None, start, end)
+        produced, rejected = conn.execute(select(func.sum(db.batches.c.total_kg), func.sum(db.batches.c.rejected_kg))
+                                          .where(*conditions)).one()
+        count = conn.execute(select(func.count()).select_from(db.batches).where(*conditions)).scalar_one()
+        verified = conn.execute(select(func.count()).select_from(db.batches).where(*conditions, db.batches.c.quality_verified.is_(True))).scalar_one()
+        factory_name = conn.execute(select(db.factories.c.name).where(db.factories.c.id == user["factory_id"])).scalar_one()
+        produced, rejected = produced or 0, rejected or 0
+        summary = {"factory": factory_name, "period_start": start.isoformat() if start else None,
+                   "period_end": end.isoformat() if end else None, "batches": count, "verified_batches": verified,
+                   "produced_kg": round(produced, 3), "rejected_kg": round(rejected, 3),
+                   "good_kg": round(produced - rejected, 3),
+                   "reject_pct": round(rejected / produced * 100, 3) if produced else None}
+        if format == "json":
+            return {"summary": summary, "notice": "Self-reported operational summary, not a certified or audited statement."}
+        lines = ["metric,value"]
+        for key, value in summary.items():
+            lines.append(f"{csv_cell(key)},{csv_cell(value)}")
+        body = "\n".join(lines) + "\n"
+        return Response(content=body, media_type="text/csv; charset=utf-8",
+                        headers={"Content-Disposition": 'attachment; filename="granovo-period-summary.csv"'})
 
     @app.get("/ready")
     def ready():

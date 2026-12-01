@@ -86,3 +86,32 @@ class PolymerPrice(Input):
     polymer: Polymer
     price_per_kg: Annotated[Finite, Field(gt=0, le=1_000_000_000)]
     currency: Literal["IRR", "USD", "EUR"] = "IRR"
+
+
+class Intake(Input):
+    received_on: date
+    supplier: Annotated[str, StringConstraints(strip_whitespace=True, max_length=120)] = ""
+    polymer: Polymer
+    mass_kg: Annotated[Finite, Field(gt=0, le=10_000_000)]
+
+    @model_validator(mode="after")
+    def not_in_future(self):
+        if self.received_on > date.today():
+            raise ValueError("Intake date cannot be in the future")
+        return self
+
+
+class EnergyReading(Input):
+    machine_id: Annotated[str, StringConstraints(min_length=1, max_length=36)]
+    reading_on: date
+    kwh: Annotated[Finite, Field(gt=0, le=1_000_000)]
+
+    @model_validator(mode="after")
+    def not_in_future(self):
+        if self.reading_on > date.today():
+            raise ValueError("Energy reading date cannot be in the future")
+        return self
+
+
+class CarbonSettings(Input):
+    carbon_factor_kg_per_kg: Annotated[Finite, Field(gt=0, le=100)]
