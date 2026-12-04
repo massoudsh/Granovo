@@ -595,3 +595,136 @@ def test_new_operations_are_factory_scoped(setup):
         assert other.get("/api/carbon-report").json()["configured"] is False
         assert other.get("/api/export").json()["summary"]["batches"] == 0
         assert other.post("/api/energy", json={"machine_id": machine_id, "reading_on": "2025-01-01", "kwh": 5}).status_code == 404
+
+
+
+def test_traceability_split_blend_and_atomic_import(setup):
+    client, app, _ = setup
+    account(client)
+    line = machine(client)
+    a = add(client, batch(line, "A"))["id"]
+    b = add(client, batch(line, "B"))["id"]
+    def lot(supplier):
+        return client.post("/api/intake", json={"received_on": "2025-01-01", "polymer": "PP",
+            "mass_kg": 100, "supplier": supplier}).json()["id"]
+    x, y = lot("Supplier A"), lot("Supplier B")
+    assert client.post("/api/traceability", json={"intake_id": x, "batch_id": a, "mass_kg": 60}).status_code == 201
+    headers = {"Content-Type": "text/csv"}
+    csv_header = "intake_id,batch_id,mass_kg\n"
+    assert client.post("/api/traceability/import", headers=headers,
+        content=csv_header + f"{y},{a},40\n{x},{b},41\n").status_code == 422
+    assert client.get("/api/traceability", params={"intake_id": y}).json() == {"items": []}
+    assert client.post("/api/traceability/import", headers=headers,
+        content=csv_header + f"{y},{a},40\n{x},{b},40\n").json() == {"imported": 2}
+    assert {row["supplier"] for row in client.get("/api/traceability", params={"batch_id": a}).json()["items"]} == {"Supplier A", "Supplier B"}
+    assert {row["code"] for row in client.get("/api/traceability", params={"intake_id": x}).json()["items"]} == {"A", "B"}
+    with TestClient(app, base_url="https://testserver") as other:
+        account(other, "other@example.com")
+        assert other.get("/api/traceability", params={"intake_id": x}).status_code == 404
+        assert other.post("/api/traceability", json={"intake_id": x, "batch_id": a, "mass_kg": 1}).status_code == 404
+
+
+def test_grade_hold_release_and_passport_report(setup):
+    client, _, _ = setup
+    account(client)
+    record = add(client, batch(machine(client)))["id"]
+    base = f"/api/batches/{record}"
+    grade = {"polymer": "PP", "grade": "PP-10", "revision": 1, "max_moisture_pct": 2, "min_mfr": 8,
+             "max_mfr": 12, "test_temperature_c": 230, "test_load_kg": 2.16}
+    spec = client.post("/api/quality/specs", json=grade)
+    assert spec.status_code == 201
+    assert client.post("/api/quality/specs", json=grade).status_code == 409
+    assert client.patch(base + "/quality", json={"quality_verified": True}).status_code == 200
+    assert client.post(base + "/passport").status_code == 409
+    review = {"spec_id": spec.json()["id"], "moisture_pct": 1, "mfr": 15, "decision": "release", "note": "internal"}
+    assert client.post(base + "/reviews", json=review).status_code == 409
+    assert client.post(base + "/reviews", json={**review, "decision": "hold"}).status_code == 201
+    assert client.patch(base + "/quality", json={"quality_verified": True}).status_code == 409
+    assert client.post(base + "/passport").status_code == 409
+    assert client.post(base + "/reviews", json={**review, "mfr": 10}).status_code == 201
+    assert [r["status"] for r in client.get(base + "/reviews").json()] == ["release", "hold"]
+    passport = client.post(base + "/passport")
+    assert passport.status_code == 201
+    public = client.get("/public/passports/" + passport.json()["token"]).json()
+    assert public["intact"] and public["passport"]["quality_report"]["source"] == "factory-reported"
+    assert public["passport"]["quality_report"]["mfr_g_per_10_min"] == 10
+    assert "note" not in public["passport"]["quality_report"]
+
+
+def test_shift_oee_needs_complete_verified_output_and_consistent_rate(setup):
+    client, _, _ = setup
+    account(client)
+    line = machine(client)
+    a = add(client, batch(line))["id"]
+    shift = {"machine_id": line, "worked_on": "2025-01-01", "name": "Day", "planned_minutes": 120,
+             "run_minutes": 60, "ideal_kg_per_hour": 125, "downtime_reason": "Maintenance",
+             "output_complete": True, "batch_ids": [a]}
+    assert client.post("/api/shifts", json=shift).json()["oee_pct"] is None
+    assert client.patch(f"/api/batches/{a}/quality", json={"quality_verified": True}).status_code == 200
+    row = client.get("/api/shifts", params={"machine_id": line}).json()[0]
+    assert [row[k] for k in ("availability_pct", "performance_pct", "quality_pct", "oee_pct")] == [50, 80, 80, 32]
+    assert client.post("/api/shifts", json={**shift, "name": "Other"}).status_code == 409
+    b = add(client, batch(line, "OTHER"))["id"]
+    client.patch(f"/api/batches/{b}/quality", json={"quality_verified": True})
+    row = client.post("/api/shifts", json={**shift, "name": "Evening", "batch_ids": [b], "ideal_kg_per_hour": 80}).json()
+    assert row["performance_pct"] == 125 and row["oee_pct"] is None
+
+
+def test_alert_follow_up_separates_resolution_and_recovery(setup):
+    client, app, _ = setup
+    account(client)
+    line = machine(client)
+    today = date.today().isoformat()
+    add(client, batch(line, "bad", produced_on=today, rejected_kg=10))
+    info = {"code": "above_target", "machine_id": line, "owner": "Shift lead"}
+    assert [r["code"] for r in client.get("/api/alerts", params={"machine_id": line}).json()["alerts"]][0] == "above_target"
+    case = client.post("/api/alert-cases", json=info)
+    assert case.status_code == 201 and case.json()["original_metric"] == 10
+    assert client.post("/api/alert-cases", json=info).status_code == 409
+    path = f"/api/alert-cases/{case.json()['id']}/resolve"
+    with TestClient(app, base_url="https://testserver") as other:
+        account(other, "other@example.com")
+        assert other.get("/api/alert-cases").json() == []
+        assert other.post(path, json={"action": "changed"}).status_code == 404
+    assert client.post(path, json={"action": "Checked feed consistency"}).status_code == 200
+    assert client.get("/api/alert-cases").json()[0]["condition"] == "active"
+    add(client, batch(line, "good", produced_on=today, rejected_kg=0, total_kg=300))
+    row = client.get("/api/alert-cases").json()[0]
+    assert row["condition"] == "clear" and row["resolved_at"] and row["action"] == "Checked feed consistency"
+
+
+def test_shadow_is_not_approvable_and_joins_verified_future_outcome(setup, monkeypatch):
+    import backend.app as api_module
+
+    client, _, _ = setup
+    account(client)
+    line = machine(client)
+    yesterday = date.today() - timedelta(days=1)
+    class PriorDate(date):
+        @classmethod
+        def today(cls):
+            return yesterday
+
+    for n in range(8):
+        row = add(client, batch(line, f"T{n}", produced_on=(yesterday - timedelta(days=n+1)).isoformat(), rejected_kg=2))
+        assert client.patch(f"/api/batches/{row['id']}/quality", json={"quality_verified": True}).status_code == 200
+    monkeypatch.setattr(api_module, "date", PriorDate)
+    material = {"machine_id": line, "polymer": "PP", "purity_pct": 95, "moisture_pct": 1}
+    estimate = client.post("/api/shadow", json=material)
+    assert estimate.status_code == 201 and estimate.json()["status"] == "shadow"
+    rec = estimate.json()["id"]
+    assert client.get("/api/recommendations").json() == []
+    assert client.post(f"/api/recommendations/{rec}/approve").status_code == 409
+    def link(row):
+        return client.post(f"/api/shadow/{rec}/outcome", json={"batch_id": row["id"]})
+    same_day = add(client, batch(line, "same", phase="pilot", produced_on=yesterday.isoformat()))
+    assert link(same_day).status_code == 422
+    actual = add(client, batch(line, "future", phase="pilot", produced_on=date.today().isoformat(), temperature_c=205, rejected_kg=3))
+    assert link(actual).status_code == 422
+    client.patch(f"/api/batches/{actual['id']}/quality", json={"quality_verified": True})
+    assert link(actual).status_code == 201
+    assert link(actual).status_code == 409
+    report = client.get("/api/shadow", params={"machine_id": line, "polymer": "PP"}).json()
+    assert (report["baseline"]["count"], report["baseline"]["reject_pct"], report["shadow"]["reject_pct"]) == (8, 2, 3)
+    assert report["estimates"][0]["outcome"]["absolute_setting_difference"]["temperature_c"] == 5
+    assert report["setting_units"]["temperature_c"] == "°C"

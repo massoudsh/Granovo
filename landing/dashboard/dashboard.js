@@ -21,6 +21,7 @@ function status(message, error = false) {
 }
 
 function signedOut() {
+  if (typeof resetPilot === "function") resetPilot();
   state.csrf = "";
   state.machines = [];
   $("auth").hidden = false;
@@ -59,8 +60,11 @@ async function api(path, { method = "GET", data, csv } = {}) {
       else if (path.includes("approve")) message = "پیشنهاد قبلاً تأیید شده یا داده‌ی آموزشی تغییر کرده است؛ در صورت نیاز پیشنهاد تازه بگیرید.";
       else message = "ایمیل، نام دستگاه یا کد بچ تکراری است؛ هیچ داده‌ی جدیدی ذخیره نشد.";
     }
-    if (path === "batches/import" && response.status === 422) message += ` ${result.detail || ""}`;
-    if (path.includes("/passport") && response.status === 409) message = "گذرنامه فقط برای بچ تأییدکیفی‌شده صادر می‌شود.";
+    if ((path === "batches/import" || path === "traceability/import") && response.status === 422) message += ` ${result.detail || ""}`;
+    if (response.status === 409 && /^(traceability|quality\/|shifts|alert-cases|shadow)|\/reviews$/.test(path)) {
+      message = `ثبت انجام نشد: ${result.detail || message}`;
+    }
+    if (path.includes("/passport") && response.status === 409) message = "گذرنامه به تأیید کیفیت و، در صورت تعریف گرید، بازبینی موفق نیاز دارد.";
     throw new Error(message);
   }
   return result;

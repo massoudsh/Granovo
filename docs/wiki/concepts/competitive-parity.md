@@ -65,3 +65,7 @@ IBM Envizi/ISO 14001 (انرژی و کربن)، TYC ISO 14067؛ و در ایرا
 - `landing/dashboard/dashboard.js` — `renderReadiness`، `renderValue`، `renderAvailability`، `renderPassports`
 - `tests/test_workflow.py` — تست‌های downtime/prices/passport/readiness
 - `tests/dashboard.test.cjs` — تست‌های رندر UI
+
+## دور سوم: گردش‌کار کارخانه
+
+پنج بهبود بین‌المللی در [[concepts/production-workflow]] و [[entities/feedback-loop]] مستند شده‌اند: ردیابی محموله تا بچ، آزادسازی کیفیت بر اساس گرید، عملکرد شیفت و OEE مشروط، پرونده‌ی اقدام اصلاحی هشدار، و اعتبارسنجی توصیفی توصیه‌ها در حالت سایه. این قابلیت‌ها بدون اتصال به PLC یا صدور گواهی مستقل کار می‌کنند.

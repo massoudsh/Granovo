@@ -18,6 +18,7 @@ class Element {
   addEventListener(name, callback) { this.events[name] = callback; }
   replaceChildren(...nodes) { this.children = nodes; }
   append(...nodes) { this.children.push(...nodes); }
+  contains(node) { return this === node || this.children.some((child) => child.contains(node)); }
   reset() { this.resetCount = (this.resetCount || 0) + 1; }
   setAttribute(name, value) { this[name] = value; }
   querySelector() { return this.submit || (this.submit = new Element("button")); }
@@ -257,4 +258,26 @@ test("operations panel shows yield, loss, energy intensity and carbon estimate",
   assert.equal(nodes.get("yield-value").textContent, "—");
   assert.equal(nodes.get("energy-value").textContent, "—");
   assert.equal(nodes.get("carbon-value").textContent, "—");
+});
+
+
+test("pilot panel renders all five workflows and clears factory data on sign-out", async () => {
+  const { nodes, run, context } = await dashboard();
+  context.fetch = async (path) => ({ ok: true, json: async () => ({
+    "/api/batches": { items: [{ id: "b", code: "<label>", polymer: "PP", produced_on: "2025-01-01" }] },
+    "/api/intake": { items: [] }, "/api/quality/specs": [], "/api/alert-cases": [],
+    "/api/shifts": [{ machine_id: "m", worked_on: "2025-01-01", name: "Day", availability_pct: 75,
+      performance_pct: 80, quality_pct: null, oee_pct: null, lost_minutes: 60 }],
+  }[path]) });
+  vm.runInContext(fs.readFileSync("landing/dashboard/pilot.js", "utf8"), context);
+  await run("renderPilot()");
+  const content = nodes.get("pilot-content");
+  const sections = content.children[0].children.filter((child) => child.tagName === "details");
+  assert.equal(sections.length, 5);
+  const shiftResults = sections[2].children.at(-1);
+  await shiftResults.events.submit({ preventDefault() {} });
+  assert.match(shiftResults.children.at(-1).children[0].textContent, /OEE —/);
+  run("signedOut()");
+  assert.equal(content.children.length, 0);
+  assert.equal(nodes.get("pilot-panel").open, false);
 });
