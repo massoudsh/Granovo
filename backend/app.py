@@ -20,7 +20,7 @@ from pydantic import ValidationError
 from sqlalchemy import delete, func, insert, select, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
-from backend import db, schemas
+from backend import db, pilot, schemas
 from backend.predictor import predict
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -225,6 +225,9 @@ def create_app(engine=None, secure_cookies=True):
 
     @app.patch("/api/batches/{batch_id}/quality")
     def verify_batch(batch_id: str, data: schemas.Verification, user=Depends(authenticated), conn=Depends(connection)):
+        pilot.lock_factory(conn, user)
+        if pilot.latest_review(conn, user, batch_id):
+            raise HTTPException(409, "Use the grade review workflow for this batch")
         result = conn.execute(update(db.batches).where(db.batches.c.id == batch_id, db.batches.c.factory_id == user["factory_id"]).values(
             quality_verified=data.quality_verified,
             quality_verified_by=user["id"] if data.quality_verified else None,
@@ -298,9 +301,20 @@ def create_app(engine=None, secure_cookies=True):
 
     @app.post("/api/recommendations", status_code=201)
     def recommend(data: schemas.Material, user=Depends(authenticated), conn=Depends(connection)):
+        return generate_recommendation(data, user, conn)
+
+    def generate_shadow(data: schemas.Material, user=Depends(authenticated), conn=Depends(connection)):
+        saved = generate_recommendation(data, user, conn, shadow_on=date.today().isoformat())
+        return {key: saved[key] for key in ("id", "status", "model_version")}
+
+    def generate_recommendation(data, user, conn, shadow_on=None):
         machine = machine_for(conn, user, data.machine_id)
         rows = training_rows(conn, user, data.machine_id, data.polymer)
+        if shadow_on:
+            rows = [row for row in rows if row["produced_on"] < shadow_on]
         prediction = predict(rows, data.model_dump())
+        if shadow_on:
+            prediction["shadow_on"] = shadow_on
         settings = prediction["settings"]
         if not machine["temperature_min"] <= settings["temperature_c"] <= machine["temperature_max"] or settings["screw_rpm"] > machine["rpm_max"] or settings["pressure_bar"] > machine["pressure_max"]:
             raise HTTPException(409, "Estimate exceeds registered machine limits")
@@ -312,7 +326,7 @@ def create_app(engine=None, secure_cookies=True):
             model_version=prediction["model_version"], model_run_id=model_run_id, training_count=prediction["training_count"], evaluation=prediction,
             **settings, created_at=time.time(), approved_by=None, approved_at=None)
         conn.execute(insert(db.recommendations).values(**values))
-        return {**values, "evaluation": prediction, "status": "pending_approval"}
+        return {**values, "evaluation": prediction, "status": "shadow" if shadow_on else "pending_approval"}
 
     @app.get("/api/feedback")
     def feedback(machine_id: str | None = None, user=Depends(authenticated), conn=Depends(connection)):
@@ -325,7 +339,8 @@ def create_app(engine=None, secure_cookies=True):
         result = {"verified": {"count": 0, "total_kg": 0, "rejected_kg": 0}, "pending": {"count": 0, "total_kg": 0, "rejected_kg": 0}}
         for row in counts:
             result["verified" if row["quality_verified"] else "pending"] = {"count": row["count"], "total_kg": row["total_kg"] or 0, "rejected_kg": row["rejected_kg"] or 0}
-        model_conditions = [db.model_runs.c.factory_id == user["factory_id"]]
+        model_conditions = [db.model_runs.c.factory_id == user["factory_id"],
+                            db.model_runs.c.evaluation["shadow_on"].as_string().is_(None)]
         if machine_id:
             model_conditions.append(db.model_runs.c.machine_id == machine_id)
         result["model_runs"] = [dict(row) for row in conn.execute(select(db.model_runs).where(*model_conditions).order_by(db.model_runs.c.created_at.desc()).limit(50)).mappings()]
@@ -470,6 +485,7 @@ def create_app(engine=None, secure_cookies=True):
 
     @app.post("/api/batches/{batch_id}/passport", status_code=201)
     def issue_passport(batch_id: str, user=Depends(authenticated), conn=Depends(connection)):
+        pilot.lock_factory(conn, user)
         batch = conn.execute(select(db.batches).where(db.batches.c.id == batch_id, db.batches.c.factory_id == user["factory_id"])).mappings().first()
         if batch is None:
             raise HTTPException(404, "Batch not found")
@@ -478,8 +494,15 @@ def create_app(engine=None, secure_cookies=True):
         existing = conn.execute(select(db.passports.c.token).where(db.passports.c.batch_id == batch_id)).scalar_one_or_none()
         if existing:
             return {"token": existing, "already_issued": True}
+        review = pilot.latest_review(conn, user, batch_id)
+        has_grade = conn.execute(select(db.quality_specs.c.id).where(pilot.scoped(db.quality_specs, user),
+            db.quality_specs.c.polymer == batch["polymer"]).limit(1)).first()
+        if has_grade and (review is None or review["status"] != "release"):
+            raise HTTPException(409, "A passing grade review is required for this polymer")
         factory_name = conn.execute(select(db.factories.c.name).where(db.factories.c.id == user["factory_id"])).scalar_one()
         snapshot = passport_snapshot(batch, factory_name)
+        if review:
+            snapshot["quality_report"] = {key: value for key, value in review["report"].items() if key != "note"}
         token = secrets.token_urlsafe(32)
         conn.execute(insert(db.passports).values(token=token, factory_id=user["factory_id"], batch_id=batch_id,
             content_hash=passport_hash(snapshot), snapshot=snapshot, issued_by=user["id"], issued_at=time.time()))
@@ -522,13 +545,14 @@ def create_app(engine=None, secure_cookies=True):
 
     @app.get("/api/recommendations")
     def list_recommendations(user=Depends(authenticated), conn=Depends(connection)):
-        return [dict(row) for row in conn.execute(select(db.recommendations).where(db.recommendations.c.factory_id == user["factory_id"]).order_by(db.recommendations.c.created_at.desc()).limit(50)).mappings()]
+        return [dict(row) for row in conn.execute(select(db.recommendations).where(db.recommendations.c.factory_id == user["factory_id"],
+            db.recommendations.c.evaluation["shadow_on"].as_string().is_(None)).order_by(db.recommendations.c.created_at.desc()).limit(50)).mappings()]
 
     @app.post("/api/recommendations/{recommendation_id}/approve")
     def approve(recommendation_id: str, user=Depends(authenticated), conn=Depends(connection)):
         record = conn.execute(select(db.recommendations).where(db.recommendations.c.id == recommendation_id,
             db.recommendations.c.factory_id == user["factory_id"])).mappings().first()
-        if record is None or record["approved_at"] is not None:
+        if record is None or record["approved_at"] is not None or record["evaluation"].get("shadow_on"):
             raise HTTPException(409, "Recommendation is unavailable or already approved")
         current = predict(training_rows(conn, user, record["machine_id"], record["polymer"]), record)
         if current["model_version"] != record["model_version"]:
@@ -659,14 +683,21 @@ def create_app(engine=None, secure_cookies=True):
 
     # --- Drift alerts ---
     @app.get("/api/alerts")
-    def alerts(user=Depends(authenticated), conn=Depends(connection)):
+    def alerts(machine_id: str | None = None, user=Depends(authenticated), conn=Depends(connection)):
+        if machine_id:
+            machine_for(conn, user, machine_id)
+        return alert_findings(user, conn, machine_id)
+
+    def alert_findings(user, conn, machine_id=None):
+        batch_scope = batch_filter(user, machine_id, None, None)
+        downtime_scope = downtime_conditions(user, machine_id, None, None)
         today = date.today()
         recent_since = (today - timedelta(days=13)).isoformat()
         prior_since = (today - timedelta(days=27)).isoformat()
         prior_until = (today - timedelta(days=14)).isoformat()
 
         def window_totals(since, until=None):
-            conditions = [db.batches.c.factory_id == user["factory_id"], db.batches.c.produced_on >= since]
+            conditions = [*batch_scope, db.batches.c.produced_on >= since]
             if until:
                 conditions.append(db.batches.c.produced_on <= until)
             row = conn.execute(select(func.count(), func.sum(db.batches.c.total_kg), func.sum(db.batches.c.rejected_kg))
@@ -688,8 +719,9 @@ def create_app(engine=None, secure_cookies=True):
                           "message": "Reject rate rose more than 25% versus the prior two weeks."})
         since_30 = (today - timedelta(days=29)).isoformat()
         lost = conn.execute(select(func.sum(db.downtime_events.c.minutes)).where(
-            db.downtime_events.c.factory_id == user["factory_id"], db.downtime_events.c.started_on >= since_30)).scalar_one() or 0
-        machines = conn.execute(select(func.count()).select_from(db.machines).where(db.machines.c.factory_id == user["factory_id"])).scalar_one()
+            *downtime_scope, db.downtime_events.c.started_on >= since_30)).scalar_one() or 0
+        machines = 1 if machine_id else conn.execute(select(func.count()).select_from(db.machines).where(
+            db.machines.c.factory_id == user["factory_id"])).scalar_one()
         if machines:
             availability = (machines * 30 * 24 * 60 - min(lost, machines * 30 * 24 * 60)) / (machines * 30 * 24 * 60) * 100
             if availability < 90:
@@ -699,16 +731,19 @@ def create_app(engine=None, secure_cookies=True):
             db.material_intake.c.factory_id == user["factory_id"], db.material_intake.c.received_on >= since_30)).scalar_one() or 0
         produced_30 = conn.execute(select(func.sum(db.batches.c.total_kg)).where(
             db.batches.c.factory_id == user["factory_id"], db.batches.c.produced_on >= since_30)).scalar_one() or 0
-        if intake and produced_30 and (intake - produced_30) / intake > 0.1:
+        if not machine_id and intake and produced_30 and (intake - produced_30) / intake > 0.1:
             found.append({"severity": "medium", "code": "mass_imbalance", "metric": round((intake - produced_30) / intake * 100, 3),
                           "message": "Recorded intake exceeds recorded output by more than 10% over 30 days."})
         verified = conn.execute(select(func.count()).select_from(db.batches).where(
-            db.batches.c.factory_id == user["factory_id"], db.batches.c.quality_verified.is_(True))).scalar_one()
+            *batch_scope, db.batches.c.quality_verified.is_(True))).scalar_one()
         if verified < 8:
             found.append({"severity": "low", "code": "insufficient_verified", "metric": verified,
                           "message": "Fewer than eight quality-verified batches; recommendations stay gated."})
         order = {"high": 0, "medium": 1, "low": 2}
         return {"alerts": sorted(found, key=lambda item: order[item["severity"]]),
+                "checkable": {"above_target": bool(recent_total), "reject_drift": bool(recent_total and prior_total and recent_rate < 5),
+                              "low_availability": bool(machines and (lost or recent_total)), "mass_imbalance": bool(not machine_id and intake and produced_30),
+                              "no_recent_batches": True, "insufficient_verified": True},
                 "recent": {"count": recent_count, "produced_kg": round(recent_total, 3), "reject_pct": round(recent_rate, 3) if recent_rate is not None else None},
                 "prior": {"produced_kg": round(prior_total, 3), "reject_pct": round(prior_rate, 3) if prior_rate is not None else None}}
 
@@ -759,6 +794,7 @@ def create_app(engine=None, secure_cookies=True):
     def health():
         return {"status": "ok"}
 
+    pilot.install(app, authenticated, connection, alert_findings, generate_shadow)
     app.mount("/", StaticFiles(directory=ROOT / "landing", html=True), name="landing")
     return app
 

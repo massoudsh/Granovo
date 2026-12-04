@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="../assets/style.css">
   <link rel="stylesheet" href="dashboard.css">
   <script src="dashboard.js" defer></script>
+  <script src="pilot.js" defer></script>
 </head>
 <body>
   <header class="site-header">
@@ -41,8 +42,12 @@
         <span class="phase-tag">نسخه‌ی آزمایشی پایلوت</span>
       </section>
       <nav class="workspace-nav" aria-label="بخش‌های داشبورد">
-        <a href="#readiness-panel">آمادگی راه‌اندازی</a><a href="#metrics">عملکرد تولید</a><a href="#batch-panel">ثبت بچ</a><a href="#history-panel">تاریخچه</a><a href="#recommendation-panel">پیشنهاد تنظیمات</a><a href="#operations-panel">مواد، انرژی و کربن</a><a href="#value-panel">ارزش اقتصادی</a><a href="#availability-panel">خرابی و دسترس‌پذیری</a><a href="#passport-panel">گذرنامه کیفیت</a><a href="#machine-panel">دستگاه‌ها</a>
+        <a href="#pilot-panel">گردش‌کار پایلوت</a><a href="#readiness-panel">آمادگی راه‌اندازی</a><a href="#metrics">عملکرد تولید</a><a href="#batch-panel">ثبت بچ</a><a href="#history-panel">تاریخچه</a><a href="#recommendation-panel">پیشنهاد تنظیمات</a><a href="#operations-panel">مواد، انرژی و کربن</a><a href="#value-panel">ارزش اقتصادی</a><a href="#availability-panel">خرابی و دسترس‌پذیری</a><a href="#passport-panel">گذرنامه کیفیت</a><a href="#machine-panel">دستگاه‌ها</a>
       </nav>
+      <details id="pilot-panel" class="panel">
+        <summary>گردش‌کار پایلوت: ردیابی، کیفیت، شیفت، هشدار و ارزیابی پیشنهاد</summary>
+        <div id="pilot-content"></div>
+      </details>
       <section id="metrics" class="panel" aria-labelledby="metrics-title">
         <div class="section-heading"><div><p class="section-eyebrow">معیار موفقیت</p><h2 id="metrics-title">نرخ رد کالا، با وزن واقعی تولید</h2></div><span class="target-tag">هدف پایلوت: کمتر از ۵٪</span></div>
         <form id="filters" class="filter-grid">

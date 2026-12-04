@@ -159,6 +159,48 @@ factory_settings = Table("factory_settings", metadata,
 )
 
 
+# Additive pilot tables: existing installations can initialize without rewriting old rows.
+def pilot_table(name, *columns):
+    return Table(name, metadata,
+        Column("id", String(36), primary_key=True),
+        Column("factory_id", ForeignKey("factories.id"), nullable=False, index=True),
+        Column("created_by", ForeignKey("users.id"), nullable=False),
+        Column("created_at", Float, nullable=False), *columns)
+
+
+lot_allocations = pilot_table("lot_allocations",
+    Column("intake_id", ForeignKey("material_intake.id"), nullable=False, index=True),
+    Column("batch_id", ForeignKey("batches.id"), nullable=False, index=True),
+    Column("mass_kg", Float, nullable=False),
+    CheckConstraint("mass_kg > 0"), UniqueConstraint("intake_id", "batch_id"))
+quality_specs = pilot_table("quality_specs",
+    Column("polymer", String(10), nullable=False), Column("grade", String(120), nullable=False),
+    Column("revision", Integer, nullable=False), Column("limits", JSON, nullable=False),
+    UniqueConstraint("factory_id", "polymer", "grade", "revision"))
+quality_reviews = pilot_table("quality_reviews",
+    Column("batch_id", ForeignKey("batches.id"), nullable=False, index=True),
+    Column("spec_id", ForeignKey("quality_specs.id"), nullable=False),
+    Column("status", String(10), nullable=False), Column("report", JSON, nullable=False))
+production_shifts = pilot_table("production_shifts",
+    Column("machine_id", ForeignKey("machines.id"), nullable=False),
+    Column("worked_on", String(10), nullable=False), Column("name", String(120), nullable=False),
+    Column("planned_minutes", Integer, nullable=False), Column("run_minutes", Integer, nullable=False),
+    Column("ideal_kg_per_hour", Float), Column("downtime_reason", String(500), nullable=False),
+    Column("output_complete", Boolean, nullable=False),
+    UniqueConstraint("machine_id", "worked_on", "name"))
+shift_batches = pilot_table("shift_batches",
+    Column("shift_id", ForeignKey("production_shifts.id"), nullable=False, index=True),
+    Column("batch_id", ForeignKey("batches.id"), nullable=False, unique=True))
+alert_cases = pilot_table("alert_cases",
+    Column("code", String(40), nullable=False), Column("machine_id", ForeignKey("machines.id")),
+    Column("owner", String(120), nullable=False), Column("original_metric", Float),
+    Column("action", String(500)), Column("resolved_by", ForeignKey("users.id")),
+    Column("resolved_at", Float))
+shadow_outcomes = pilot_table("shadow_outcomes",
+    Column("recommendation_id", ForeignKey("recommendations.id"), nullable=False, unique=True),
+    Column("batch_id", ForeignKey("batches.id"), nullable=False, unique=True))
+
+
 def make_engine(url=None):
     data_dir = Path(os.environ.get("GRANOVO_DATA_DIR", Path(__file__).resolve().parents[1]))
     default = "sqlite:///" + str(data_dir / "granovo.db")
